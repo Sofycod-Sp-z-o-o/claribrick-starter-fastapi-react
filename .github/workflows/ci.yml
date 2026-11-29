@@ -1,0 +1,99 @@
+name: CI
+
+# The only check of this template: lint, test (PostgreSQL as a service), build, then the API contract over HTTP against `docker compose up`.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: backend (lint, test)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: starter
+          POSTGRES_PASSWORD: starter
+          POSTGRES_DB: starter
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U starter -d starter"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install
+        working-directory: backend
+        run: uv sync --frozen
+      - name: Lint
+        working-directory: backend
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+          uv run mypy
+      - name: Test
+        working-directory: backend
+        run: uv run pytest
+
+  frontend:
+    name: frontend (lint, test, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Format
+        run: npm run format:check
+      - name: Test
+        run: npm test
+      - name: Build
+        run: npm run build
+
+  contract:
+    name: contract (docker compose up)
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start the application
+        run: docker compose up -d --build
+      - name: Check the API contract over HTTP
+        run: scripts/check-contract.sh http://localhost:8080
+      - name: Check that the frontend answers
+        run: |
+          for _ in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5173/ || true)
+            [ "$code" = 200 ] && exit 0
+            sleep 2
+          done
+          echo "the frontend did not answer 200 (last status $code)"
+          exit 1
+      - name: Logs (on failure)
+        if: failure()
+        run: docker compose logs --no-color --tail=200
+      - name: Stop
+        if: always()
+        run: docker compose down -v

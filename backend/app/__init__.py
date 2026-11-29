@@ -1,0 +1,1 @@
+"""Claribrick starter backend (FastAPI)."""

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Container start: apply the migrations (unless RUN_MIGRATIONS_ON_START=false: then a separate step does it), then serve.
+set -eu
+if [ "${RUN_MIGRATIONS_ON_START:-true}" = "true" ]; then
+  alembic upgrade head
+fi
+exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8080}"

@@ -1,0 +1,99 @@
+name: Deploy to staging
+
+# Google Cloud Run (staging) through Workload Identity Federation: no key is stored anywhere. Setup and rollback: README.md ("Deploy to staging").
+# The project and the region are parameters: repository variables GCP_PROJECT_ID and GCP_REGION, or the inputs of a manual run. No code change is needed.
+# Without GCP_PROJECT_ID (a fresh copy of the template) the job is skipped, not failed.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      project_id:
+        description: "Google Cloud project id (default is the variable GCP_PROJECT_ID)"
+        required: false
+      region:
+        description: "Cloud Run region (default is the variable GCP_REGION, else europe-west1)"
+        required: false
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: ${{ inputs.project_id || vars.GCP_PROJECT_ID }}
+  REGION: ${{ inputs.region || vars.GCP_REGION || 'europe-west1' }}
+  SERVICE: ${{ vars.CLOUD_RUN_SERVICE || format('{0}-staging', github.event.repository.name) }}
+  AR_REPOSITORY: ${{ vars.ARTIFACT_REGISTRY_REPOSITORY || 'starter' }}
+  # Secret Manager references, "ENV_NAME=secret-name:version" separated by commas, e.g. DATABASE_URL=starter-staging-database-url:latest.
+  # Only the references are here; the values stay in Secret Manager and are never printed.
+  CLOUD_RUN_SECRETS: ${{ vars.CLOUD_RUN_SECRETS }}
+  CLOUDSQL_INSTANCE: ${{ vars.CLOUDSQL_INSTANCE }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: ${{ inputs.project_id != '' || vars.GCP_PROJECT_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build and push the image
+        run: |
+          gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+          IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${AR_REPOSITORY}/${SERVICE}:${GITHUB_SHA}"
+          echo "IMAGE=${IMAGE}" >> "$GITHUB_ENV"
+          docker build -t "${IMAGE}" .
+          docker push "${IMAGE}"
+
+      - name: Remember the revision that serves traffic now (for the rollback)
+        run: |
+          PREVIOUS=$(gcloud run services describe "${SERVICE}" --project "${PROJECT_ID}" --region "${REGION}" --format='value(status.latestReadyRevisionName)' 2>/dev/null || true)
+          echo "PREVIOUS_REVISION=${PREVIOUS}" >> "$GITHUB_ENV"
+          echo "Previous revision: ${PREVIOUS:-none (first deploy)}"
+
+      # The migrations run as a Cloud Run job BEFORE the new revision gets traffic. If the job fails, this step fails and nothing is deployed.
+      - name: Run the database migrations
+        run: |
+          FLAGS=(--project "${PROJECT_ID}" --region "${REGION}" --image "${IMAGE}" --command alembic --args upgrade,head
+                 --set-env-vars "APP_ENV=production,RUN_MIGRATIONS_ON_START=false" --max-retries 0 --task-timeout 600s --execute-now --wait)
+          [ -n "${CLOUD_RUN_SECRETS}" ] && FLAGS+=(--set-secrets "${CLOUD_RUN_SECRETS}")
+          [ -n "${CLOUDSQL_INSTANCE}" ] && FLAGS+=(--set-cloudsql-instances "${CLOUDSQL_INSTANCE}")
+          gcloud run jobs deploy "${SERVICE}-migrate" "${FLAGS[@]}"
+
+      - name: Deploy the new revision (no traffic yet)
+        run: |
+          FLAGS=(--project "${PROJECT_ID}" --region "${REGION}" --image "${IMAGE}" --port 8080
+                 --set-env-vars "APP_ENV=production,RUN_MIGRATIONS_ON_START=false,TRUSTED_PROXY_COUNT=1")
+          [ -n "${CLOUD_RUN_SECRETS}" ] && FLAGS+=(--set-secrets "${CLOUD_RUN_SECRETS}")
+          [ -n "${CLOUDSQL_INSTANCE}" ] && FLAGS+=(--add-cloudsql-instances "${CLOUDSQL_INSTANCE}")
+          [ "${{ vars.CLOUD_RUN_PUBLIC || 'true' }}" = "true" ] && FLAGS+=(--allow-unauthenticated)
+          # A new service has no revision to keep serving, so its first revision takes the traffic at once.
+          [ -n "${PREVIOUS_REVISION}" ] && FLAGS+=(--no-traffic)
+          gcloud run deploy "${SERVICE}" "${FLAGS[@]}"
+
+      - name: Switch the traffic and check the health
+        run: |
+          gcloud run services update-traffic "${SERVICE}" --project "${PROJECT_ID}" --region "${REGION}" --to-latest
+          URL=$(gcloud run services describe "${SERVICE}" --project "${PROJECT_ID}" --region "${REGION}" --format='value(status.url)')
+          for _ in $(seq 1 20); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "${URL}/api/health" || true)
+            [ "${code}" = 200 ] && { echo "Healthy: ${URL}"; exit 0; }
+            sleep 5
+          done
+          echo "The new revision is not healthy (last status ${code})."
+          if [ -n "${PREVIOUS_REVISION}" ]; then
+            gcloud run services update-traffic "${SERVICE}" --project "${PROJECT_ID}" --region "${REGION}" --to-revisions "${PREVIOUS_REVISION}=100"
+            echo "Traffic is back on ${PREVIOUS_REVISION}."
+          fi
+          exit 1

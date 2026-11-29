@@ -1,0 +1,90 @@
+openapi: 3.0.3
+info:
+  title: Claribrick starter template API (FastAPI + React, contract version 1)
+  version: "1"
+  description: The minimum API every starter template with a backend implements (this one is fastapi-react). Implemented by backend/app/api.
+paths:
+  /api/health:
+    get:
+      summary: Health of the service
+      responses:
+        "200":
+          description: The service is up
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, version, database, migration]
+                properties:
+                  status: { type: string, example: ok }
+                  version: { type: string, example: 1.0.0 }
+                  database: { type: string, description: Reachability of PostgreSQL, example: ok }
+                  migration: { type: string, description: Identifier of the last applied migration, example: "0001" }
+  /api/auth/login:
+    post:
+      summary: Sign in with e-mail and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        "200":
+          description: Signed in; the session cookie is set
+          headers:
+            Set-Cookie: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionUser" }
+        "401":
+          description: Wrong e-mail or password (code invalid_credentials)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+  /api/auth/logout:
+    post:
+      summary: Sign out
+      responses:
+        "204": { description: Signed out; the session cookie is cleared }
+  /api/auth/session:
+    get:
+      summary: The signed-in user
+      responses:
+        "200":
+          description: The session is valid
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionUser" }
+        "401":
+          description: No valid session
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+components:
+  schemas:
+    SessionUser:
+      type: object
+      required: [user]
+      properties:
+        user:
+          type: object
+          required: [id, email, role]
+          properties:
+            id: { type: string }
+            email: { type: string, format: email }
+            role: { type: string }
+    Problem:
+      type: object
+      description: Every error is application/problem+json.
+      required: [type, title, status, code, detail]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        code: { type: string, example: invalid_credentials }
+        detail: { type: string }

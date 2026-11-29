@@ -1,0 +1,23 @@
+# environment (only .env.example is committed)
+.env
+.env.*
+!.env.example
+
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# node
+node_modules/
+frontend/dist/
+coverage/
+
+# editors and os
+.idea/
+.vscode/
+.DS_Store
