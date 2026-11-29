@@ -81,7 +81,7 @@ Every error is `application/problem+json` `{type, title, status, code, detail}`.
 
 ## Deploy to staging (Google Cloud Run)
 
-`.github/workflows/deploy-staging.yml` publishes to Cloud Run on every push to `main` (or by hand: *Actions → Deploy to staging → Run workflow*). It uses **Workload Identity
+`.github/workflows/deploy-staging.yml` publishes to Cloud Run when you start it: *Actions → Deploy to staging → Run workflow* (the inputs `project_id` and `region` are optional; the variables below are their defaults). There is no automatic deploy on push. The service, the migration job (`<service>-migrate`) and the image are named after the repository (`<repository name>-staging`, unless you set `CLOUD_RUN_SERVICE`), so every project created from this template gets its own service and none of them deploys into another's. It uses **Workload Identity
 Federation**: GitHub proves who it is to Google, so no key is stored. The migrations run as a Cloud Run job **before** the new revision gets traffic; a failed migration stops the deploy.
 The new revision is deployed without traffic, then gets it, and the health check must answer 200 — otherwise traffic goes back to the previous revision.
 
@@ -99,7 +99,7 @@ a service account with the roles *Cloud Run Admin*, *Artifact Registry Writer*, 
 | `CLOUDSQL_INSTANCE` | `project:region:instance` (when the database is Cloud SQL) |
 | `CLOUD_RUN_SERVICE`, `ARTIFACT_REGISTRY_REPOSITORY`, `CLOUD_RUN_PUBLIC` | optional: the service name, the registry repository (default `starter`), `false` to require Google sign-in |
 
-Without `GCP_PROJECT_ID` the workflow is skipped.
+Without a project (neither the input nor `GCP_PROJECT_ID`) the workflow stops at its first step with a message.
 
 ### Rollback
 

@@ -1,11 +1,11 @@
 name: Deploy to staging
 
 # Google Cloud Run (staging) through Workload Identity Federation: no key is stored anywhere. Setup and rollback: README.md ("Deploy to staging").
-# The project and the region are parameters: repository variables GCP_PROJECT_ID and GCP_REGION, or the inputs of a manual run. No code change is needed.
-# Without GCP_PROJECT_ID (a fresh copy of the template) the job is skipped, not failed.
+# The project and the region are parameters: the inputs of a manual run, or the repository variables GCP_PROJECT_ID and GCP_REGION. No code change is needed.
+# Runs only when started by hand (Actions -> Deploy to staging -> Run workflow); there is no push trigger, so nothing is deployed by a merge.
+# The Cloud Run service, the migration job and the image are named after the repository (github.event.repository.name), so projects
+# created from this template never deploy into the same service.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       project_id:
@@ -36,8 +36,14 @@ env:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    if: ${{ inputs.project_id != '' || vars.GCP_PROJECT_ID != '' }}
     steps:
+      - name: Check the parameters
+        run: |
+          if [ -z "${PROJECT_ID}" ]; then
+            echo "No Google Cloud project: give project_id when you run the workflow, or set the repository variable GCP_PROJECT_ID." >&2
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
 
       - id: auth
